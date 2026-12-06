@@ -1,6 +1,8 @@
 import { getTenantPrisma } from "@/lib/access-control";
 import { AuditVisibility, Prisma } from "@prisma/client";
 
+type AuditClient = Pick<Prisma.TransactionClient, "auditLog">;
+
 export async function record(input: {
     organizationId: string;
     actorMemberId?: string | null;
@@ -11,8 +13,8 @@ export async function record(input: {
     after?: Prisma.InputJsonValue | null;
     metadata?: Prisma.InputJsonValue | null;
     visibility?: AuditVisibility;
-}) {
-    const tenantPrisma = getTenantPrisma(input.organizationId);
+}, client?: AuditClient) {
+    const tenantPrisma = client || getTenantPrisma(input.organizationId);
 
     return tenantPrisma.auditLog.create({
         data: {

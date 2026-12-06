@@ -9,6 +9,7 @@ import { OrganizationRole } from "@prisma/client";
 import { inviteMember } from "@/modules/core/invitation.service";
 import { actionFailure } from "@/lib/action-response";
 import { withAction, withActionNoReturn } from "@/lib/action";
+import { NotFoundAppError } from "@/lib/errors";
 
 const InviteMemberSchema = z.object({
     organizationId: z.string(),
@@ -115,13 +116,14 @@ export async function archiveMemberAction(organizationId: string, memberId: stri
 }
 
 export async function revokeInvitationAction(organizationId: string, invitationId: string) {
-    await validateAccess(organizationId, [OrganizationRole.ADMIN]);
+    await requirePermission(organizationId, "members:manage");
 
     return withActionNoReturn(async () => {
         const tenantPrisma = getTenantPrisma(organizationId);
-        await tenantPrisma.organizationInvitation.delete({
-            where: { id: invitationId }
+        const result = await tenantPrisma.organizationInvitation.deleteMany({
+            where: { id: invitationId, organizationId }
         });
+        if (result.count === 0) throw new NotFoundAppError("Invitation not found in this organization.");
     }, { paths: [{ path: "/[orgSlug]/dashboard/members", type: "page" }] });
 }
 

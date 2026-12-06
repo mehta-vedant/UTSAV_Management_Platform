@@ -1,4 +1,5 @@
 import { getTenantPrisma, requirePermission } from "@/lib/access-control";
+import { prisma } from "@/lib/prisma";
 import { ExpenseCategory, ExpenseStatus, PaymentMode, Prisma, ReceiptUploadStatus } from "@prisma/client";
 import { record as recordAudit } from "@/modules/core/audit.service";
 import { ConflictAppError, ValidationAppError } from "@/lib/errors";
@@ -18,10 +19,14 @@ export async function createExpense(
         notes?: string;
         eventId?: string;
         requestedAt?: Date;
+    },
+    options?: {
+        memberId?: string;
+        db?: Prisma.TransactionClient;
     }
 ) {
     // 1. Validate Access
-    const { member } = await requirePermission(organizationId, "finance:create");
+    const memberId = options?.memberId ?? (await requirePermission(organizationId, "finance:create")).member.id;
 
     // 2. Business Logic: Validate input
     const title = data.title?.trim();
@@ -37,14 +42,15 @@ export async function createExpense(
         throw new ValidationAppError("Amount must be greater than zero.");
     }
 
-    // 3. SECURE WRITE: organizationId is auto-injected by tenantPrisma extension
-    const tenantPrisma = getTenantPrisma(organizationId);
+    // Use the idempotency transaction, when supplied, for both the expense and
+    // its audit event.
+    const db = options?.db ?? prisma;
     if (data.eventId) {
-        const event = await tenantPrisma.event.findFirst({ where: { id: data.eventId, isArchived: false }, select: { id: true } });
+        const event = await db.event.findFirst({ where: { id: data.eventId, organizationId, isArchived: false }, select: { id: true } });
         if (!event) throw new ValidationAppError("Choose an active event in this organization.");
     }
 
-    const expense = await tenantPrisma.expense.create({
+    const expense = await db.expense.create({
         data: {
             title: title,
             amount: amount,
@@ -53,7 +59,7 @@ export async function createExpense(
             notes: data.notes,
             status: ExpenseStatus.PENDING,
             requestedAt: data.requestedAt || new Date(),
-            addedById: member.id,
+            addedById: memberId,
             organizationId: organizationId,
             eventId: data.eventId,
         },
@@ -61,7 +67,7 @@ export async function createExpense(
 
     await recordAudit({
         organizationId,
-        actorMemberId: member.id,
+        actorMemberId: memberId,
         entityType: "Expense",
         entityId: expense.id,
         action: "create",
@@ -72,7 +78,7 @@ export async function createExpense(
             paymentMode: data.paymentMode || PaymentMode.CASH,
             status: ExpenseStatus.PENDING,
         },
-    });
+    }, options?.db);
 
     return expense;
 }

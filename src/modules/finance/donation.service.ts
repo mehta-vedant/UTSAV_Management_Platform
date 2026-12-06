@@ -1,4 +1,5 @@
 import { validateAccess, getTenantPrisma, requirePermission } from "@/lib/access-control";
+import { prisma } from "@/lib/prisma";
 import { DonationCategory, PaymentMode, Prisma } from "@prisma/client";
 import { record as recordAudit } from "@/modules/core/audit.service";
 import { ValidationAppError } from "@/lib/errors";
@@ -17,10 +18,14 @@ export async function createDonation(
         receivedAt?: Date;
         notes?: string;
         eventId?: string;
+    },
+    options?: {
+        memberId?: string;
+        db?: Prisma.TransactionClient;
     }
 ) {
     // 1. Validate Access (ADMIN, TREASURER, COMMITTEE_MEMBER)
-    const { member } = await requirePermission(organizationId, "finance:create");
+    const memberId = options?.memberId ?? (await requirePermission(organizationId, "finance:create")).member.id;
 
     // 2. Business Logic: Validate input
     const donorName = data.donorName?.trim();
@@ -36,16 +41,16 @@ export async function createDonation(
         throw new ValidationAppError("Amount must be greater than zero.");
     }
 
-    // 3. Get isolated Prisma client
-    const tenantPrisma = getTenantPrisma(organizationId);
+    // The caller can supply the idempotency transaction so the financial row and
+    // its audit event commit or roll back with the idempotency result.
+    const db = options?.db ?? prisma;
     if (data.eventId) {
-        const event = await tenantPrisma.event.findFirst({ where: { id: data.eventId, isArchived: false }, select: { id: true } });
+        const event = await db.event.findFirst({ where: { id: data.eventId, organizationId, isArchived: false }, select: { id: true } });
         if (!event) throw new ValidationAppError("Choose an active event in this organization.");
     }
 
-    // 4. Create record 
-    // Note: organizationId is automatically injected by getTenantPrisma extension
-    const donation = await tenantPrisma.donation.create({
+    // 4. Create record
+    const donation = await db.donation.create({
         data: {
             donorName: donorName,
             amount: amount,
@@ -54,7 +59,7 @@ export async function createDonation(
             notes: data.notes,
             date: data.receivedAt || new Date(),
             receivedAt: data.receivedAt || new Date(),
-            addedById: member.id,
+            addedById: memberId,
             organizationId: organizationId, // Explicitly pass for type safety
             eventId: data.eventId,
         },
@@ -74,7 +79,7 @@ export async function createDonation(
 
     await recordAudit({
         organizationId,
-        actorMemberId: member.id,
+        actorMemberId: memberId,
         entityType: "Donation",
         entityId: donation.id,
         action: "create",
@@ -84,7 +89,7 @@ export async function createDonation(
             category: data.category,
             paymentMode: data.paymentMode || PaymentMode.CASH,
         },
-    });
+    }, options?.db);
 
     return donation;
 }

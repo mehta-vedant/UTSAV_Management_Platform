@@ -1,6 +1,5 @@
 import { ExpenseStatus, Prisma } from "@prisma/client";
 import { getTenantPrisma, requirePermission } from "@/lib/access-control";
-import { generateGeminiText } from "@/lib/gemini";
 
 export interface BudgetScenario {
     name: "Cautious" | "Expected" | "Ambitious";
@@ -23,7 +22,6 @@ export interface BudgetHealthReport {
     risks: string[];
     limitation: string | null;
 }
-
 function amount(value: Prisma.Decimal | null | undefined) {
     return Number(value || 0);
 }
@@ -97,20 +95,4 @@ export async function getBudgetHealthReport(organizationId: string): Promise<Bud
         risks,
         limitation: approvedExpenses === 0 || daysRemaining === null ? "There is limited history or no organization end date, so these are simple scenarios rather than a reliable forecast." : null,
     };
-}
-
-export async function explainBudgetHealth(organizationId: string) {
-    const report = await getBudgetHealthReport(organizationId);
-    const fallback = `Available balance is Rs ${report.availableBalance.toLocaleString("en-IN")}. Pending commitments are Rs ${report.pendingCommitments.toLocaleString("en-IN")}. ${report.risks[0]}`;
-    const prompt = [
-        "You are UTSAV's read-only budget explainer.",
-        "Explain only the provided facts in simple English. Do not provide financial advice, invent data, make promises, or instruct the user to change records.",
-        "State this is a scenario, not a prediction. Keep it under 140 words.",
-        JSON.stringify(report),
-    ].join("\n\n");
-    try {
-        return { report, explanation: (await generateGeminiText(prompt)) || fallback };
-    } catch {
-        return { report, explanation: fallback };
-    }
 }

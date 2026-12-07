@@ -19,7 +19,7 @@ The problem it solves is simple: important work is often split between chats, pa
 - Approve or reject expenses based on role permissions.
 - Manage events, volunteers, tasks, and Bhog items.
 - View reports, exports, and an audit trail.
-- Review a read-only budget-health report with transparent scenarios from recorded data.
+- Preserve versioned private organization knowledge and search it through UTSAV Memory (after pgvector/S3/Gemini setup).
 - Show selected festival information publicly without exposing private dashboard controls.
 
 ## How access works

@@ -10,6 +10,8 @@
         "test": "vitest run",
         "test:watch": "vitest",
         "test:coverage": "vitest run --coverage",
+        "memory:worker": "tsx scripts/process-memory-jobs.ts",
+        "memory:evaluate": "tsx tools/evaluate-memory.ts",
         "postinstall": "prisma generate"
     },
     "dependencies": {
@@ -36,8 +38,10 @@
         "date-fns": "^4.1.0",
         "framer-motion": "^12.34.0",
         "lucide-react": "^0.344.0",
+        "mammoth": "^1.13.1",
         "next": "14.1.0",
         "next-auth": "^4.24.5",
+        "pdf-parse": "^2.4.5",
         "react": "^18.2.0",
         "react-day-picker": "^9.13.2",
         "react-dom": "^18.2.0",

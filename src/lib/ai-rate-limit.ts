@@ -1,9 +1,9 @@
 import { prisma } from "@/lib/prisma";
 
 /** Persistent, per-member budget for costly AI calls. */
-export async function consumeAiRequest(memberId: string, scope: "assistant" | "receipt") {
+export async function consumeAiRequest(memberId: string, scope: "assistant" | "receipt" | "knowledge") {
     const key = `ai:${scope}:${memberId}`;
-    const maxRequests = scope === "assistant" ? 20 : 10;
+    const maxRequests = scope === "assistant" ? 20 : scope === "knowledge" ? 20 : 10;
     const now = new Date();
     const windowStart = new Date(now.getTime() - 60 * 60 * 1000);
     const existing = await prisma.aiRequestLimit.findUnique({ where: { key } });

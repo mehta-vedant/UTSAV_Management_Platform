@@ -105,6 +105,10 @@ model Organization {
   expenseReceipts         ExpenseReceipt[]
   invitations             OrganizationInvitation[]
   outboxEvents            OutboxEvent[]
+  documents               OrganizationDocument[]
+  documentVersions        DocumentVersion[]
+  documentChunks          DocumentChunk[]
+  documentIngestionJobs   DocumentIngestionJob[]
   members                 OrganizationMember[]
   volunteers              Volunteer[]
   tasks                   VolunteerTask[]
@@ -133,6 +137,8 @@ model OrganizationMember {
   organization     Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user             User?                    @relation(fields: [userId], references: [id], onDelete: Cascade)
   assignedTasks    VolunteerTask[]
+  documentsUploaded OrganizationDocument[] @relation("DocumentUploadedBy")
+  documentVersionsUploaded DocumentVersion[] @relation("DocumentVersionUploadedBy")
 
   @@unique([userId, organizationId])
   @@unique([email, organizationId])
@@ -449,6 +455,98 @@ model OutboxEvent {
   @@index([organizationId, createdAt])
 }
 
+model OrganizationDocument {
+  id             String                    @id @default(cuid())
+  organizationId String
+  uploadedById   String
+  title          String
+  category       KnowledgeDocumentCategory @default(GENERAL)
+  visibility     KnowledgeDocumentVisibility @default(ALL_MEMBERS)
+  status         KnowledgeDocumentStatus   @default(AWAITING_UPLOAD)
+  isArchived     Boolean                   @default(false)
+  archivedAt     DateTime?
+  archivedById   String?
+  currentVersionId String?
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+  organization   Organization               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  uploadedBy     OrganizationMember        @relation("DocumentUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict)
+  versions       DocumentVersion[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, isArchived, status])
+  @@index([organizationId, category])
+}
+
+model DocumentVersion {
+  id               String                  @id @default(cuid())
+  organizationId   String
+  documentId       String
+  uploadedById     String
+  versionNumber    Int
+  originalFileName String
+  contentType      String
+  byteSize         Int
+  objectKey        String                  @unique
+  checksum         String?
+  normalizedText   String?
+  status           KnowledgeDocumentStatus @default(AWAITING_UPLOAD)
+  isActive         Boolean                 @default(false)
+  failureReason    String?
+  uploadedAt       DateTime?
+  processedAt      DateTime?
+  embeddingModel   String?
+  embeddingDimensions Int?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  organization     Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  document         OrganizationDocument     @relation(fields: [documentId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  uploadedBy       OrganizationMember      @relation("DocumentVersionUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict)
+  chunks           DocumentChunk[]
+  ingestionJobs    DocumentIngestionJob[]
+
+  @@unique([documentId, versionNumber])
+  @@unique([id, organizationId])
+  @@index([organizationId, documentId, isActive])
+}
+
+model DocumentChunk {
+  id             String          @id @default(cuid())
+  organizationId String
+  versionId      String
+  chunkIndex     Int
+  content        String
+  sourceLocation Json?
+  contentHash    String
+  createdAt      DateTime        @default(now())
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  version        DocumentVersion @relation(fields: [versionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([versionId, chunkIndex])
+  @@unique([id, organizationId])
+  @@index([organizationId, versionId])
+}
+
+model DocumentIngestionJob {
+  id             String               @id @default(cuid())
+  organizationId String
+  versionId      String
+  status         DocumentIngestionStatus @default(QUEUED)
+  attempts       Int                  @default(0)
+  availableAt    DateTime             @default(now())
+  claimedAt      DateTime?
+  claimToken     String?
+  completedAt    DateTime?
+  failureReason  String?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+  organization   Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  version        DocumentVersion      @relation(fields: [versionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([status, availableAt])
+  @@index([organizationId, versionId])
+}
+
 enum OrganizationRole {
   ADMIN
   TREASURER
@@ -476,6 +574,38 @@ enum OutboxEventStatus {
   PENDING
   PROCESSING
   DELIVERED
+  FAILED
+}
+
+enum KnowledgeDocumentCategory {
+  GOVERNANCE
+  FINANCIAL_POLICY
+  MEETING_MINUTES
+  EVENT_HISTORY
+  SPONSORSHIP
+  HANDOVER
+  VENDOR_INFORMATION
+  GENERAL
+}
+
+enum KnowledgeDocumentVisibility {
+  ALL_MEMBERS
+  LEADERS_ONLY
+}
+
+enum KnowledgeDocumentStatus {
+  AWAITING_UPLOAD
+  QUEUED
+  PROCESSING
+  READY
+  FAILED
+  ARCHIVED
+}
+
+enum DocumentIngestionStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
   FAILED
 }
 

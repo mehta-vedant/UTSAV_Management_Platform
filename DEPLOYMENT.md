@@ -63,12 +63,18 @@ git push origin main
    - Build Command: `npx prisma generate && next build`
    - Install Command: `npm install`
 
-6. Click **Deploy**.
+6. Before every production deploy, run the migration step against the same production `DATABASE_URL`:
+
+```bash
+npx prisma migrate deploy
+```
+
+7. Click **Deploy** only after the migration command succeeds. In CI, make this a separate job that the application deploy depends on.
 
 ---
 
 ## 4. Post-Deployment: Database Migration & Seeding
-Once Vercel finishes the build, your schema needs to be applied to the live database.
+The database schema must be applied before the application is deployed. Running it afterwards can leave a release querying tables that do not exist yet.
 
 ### Run Migrations:
 ```bash

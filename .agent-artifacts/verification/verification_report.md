@@ -28,3 +28,34 @@
 - Real PostgreSQL migration, trigger, and concurrency integration tests require an isolated database and were not run because no local `DATABASE_URL` is configured.
 - The outbox worker must be invoked by a protected deployment scheduler.
 - SMTP/S3 are intentionally outside PostgreSQL transactions; outbox/state-machine logic provides recoverable, not distributed, atomicity.
+
+---
+
+# Schema Error Recovery Verification Report
+
+**Artifact:** Expense-correction migration recovery and application error fallbacks
+**Date:** 2026-12-07
+**Rounds:** 1
+
+## Review Verdict: FIXED
+
+| # | Severity | Location | Problem | Status |
+|---|---|---|---|---|
+| 1 | Medium | `AppErrorFallback` | It incorrectly promised that no mutation had occurred. | Fixed: the recovery UI now advises users to verify activity before retrying. |
+| 2 | Low | `global-error.tsx` | The root fallback did not load global CSS independently. | Fixed: it imports `globals.css` directly. |
+
+## Live Database Recovery
+
+- Found `20261206000001_acid_financial_integrity` pending; it creates `ExpenseCorrection`.
+- Its preflight safely stopped on three legacy approved expenses missing lifecycle timestamps.
+- Repaired only `approvedAt` and `processedAt` from each record's existing `updatedAt`, transactionally, and wrote three `AuditLog` entries. Amounts, statuses, and approvers were unchanged.
+- Recovered and applied the financial migration.
+- Corrected the local, pending memory migration's composite-key creation order, recovered it, and applied it.
+- Final `prisma migrate status`: database schema is up to date (12 migrations).
+
+## Validation
+
+- `npx.cmd tsc --noEmit` — pass.
+- `npm.cmd run lint` — pass with one pre-existing `<img>` optimization warning.
+- `npm.cmd test` — pass: 24 files, 56 tests.
+- `npm.cmd run build` — not conclusive in this environment: sandbox first denied the Google Fonts request; an elevated retry's compiler subprocess ended with `SIGTERM` before returning a build result.

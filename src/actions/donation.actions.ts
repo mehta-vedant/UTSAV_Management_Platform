@@ -5,6 +5,7 @@ import { createDonation, updateDonation, archiveDonation } from "@/modules/finan
 import { DonationCategory, PaymentMode } from "@prisma/client";
 import { withActionNoReturn } from "@/lib/action";
 import { runIdempotent } from "@/lib/idempotency";
+import { requirePermission } from "@/lib/access-control";
 
 const RecordDonationSchema = z.object({
     organizationId: z.string(),
@@ -22,10 +23,11 @@ export async function recordDonationAction(data: z.infer<typeof RecordDonationSc
     return withActionNoReturn(async () => {
         const validated = RecordDonationSchema.parse(data);
         const { idempotencyKey, ...donation } = validated;
-        await runIdempotent({ organizationId: validated.organizationId, key: idempotencyKey, operation: "create-donation", payload: donation, execute: () => createDonation(validated.organizationId, {
+        const { member } = await requirePermission(validated.organizationId, "finance:create");
+        await runIdempotent({ organizationId: validated.organizationId, key: idempotencyKey, operation: "create-donation", payload: donation, execute: (tx) => createDonation(validated.organizationId, {
             ...donation,
             receivedAt: new Date(donation.receivedAt),
-        }) });
+        }, { memberId: member.id, db: tx }) });
     }, { paths: [{ path: "/[orgSlug]/dashboard/donations", type: "page" }, { path: "/", type: "layout" }] });
 }
 

@@ -194,6 +194,7 @@ export const getTenantPrisma = (organizationId: string) => {
                         "ExpenseReceipt",
                         "EventAssignment",
                         "EventRegistration",
+                        "OrganizationInvitation",
                     ];
 
                     if (tenantModels.includes(model)) {

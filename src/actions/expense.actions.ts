@@ -5,6 +5,7 @@ import { createExpense, approveExpense, rejectExpense, updateExpense, archiveExp
 import { ExpenseCategory, ExpenseStatus, PaymentMode } from "@prisma/client";
 import { withActionNoReturn } from "@/lib/action";
 import { runIdempotent } from "@/lib/idempotency";
+import { requirePermission } from "@/lib/access-control";
 
 const CreateExpenseSchema = z.object({
     organizationId: z.string(),
@@ -22,10 +23,11 @@ export async function createExpenseAction(data: z.infer<typeof CreateExpenseSche
     return withActionNoReturn(async () => {
         const validated = CreateExpenseSchema.parse(data);
         const { idempotencyKey, ...expense } = validated;
-        await runIdempotent({ organizationId: validated.organizationId, key: idempotencyKey, operation: "create-expense", payload: expense, execute: () => createExpense(validated.organizationId, {
+        const { member } = await requirePermission(validated.organizationId, "finance:create");
+        await runIdempotent({ organizationId: validated.organizationId, key: idempotencyKey, operation: "create-expense", payload: expense, execute: (tx) => createExpense(validated.organizationId, {
             ...expense,
             requestedAt: new Date(expense.requestedAt),
-        }) });
+        }, { memberId: member.id, db: tx }) });
     }, { paths: [{ path: "/[orgSlug]/dashboard/expenses", type: "page" }, { path: "/", type: "layout" }] });
 }
 

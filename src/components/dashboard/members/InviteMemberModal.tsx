@@ -46,8 +46,8 @@ export default function InviteMemberModal({
             setIsLoading(false);
             if (result.data.skippedEmail) {
                 toast.success("Invitation created without sending an email");
-            } else if (result.data.emailSent) {
-                toast.success("Invitation email sent");
+            } else if (result.data.emailQueued) {
+                toast.success("Invitation created; email queued for delivery");
             } else {
                 toast.error("Invitation created, but the email could not be delivered. Copy the pending invite link instead.");
             }

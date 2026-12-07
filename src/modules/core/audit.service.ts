@@ -1,7 +1,13 @@
 import { getTenantPrisma } from "@/lib/access-control";
 import { AuditVisibility, Prisma } from "@prisma/client";
 
-type AuditClient = Pick<Prisma.TransactionClient, "auditLog">;
+// Keep this structural so the helper accepts both Prisma transaction clients
+// and tenant-scoped Prisma extensions returned by getTenantPrisma().
+type AuditClient = {
+    auditLog: {
+        create: (args: Prisma.AuditLogCreateArgs) => unknown;
+    };
+};
 
 export async function record(input: {
     organizationId: string;

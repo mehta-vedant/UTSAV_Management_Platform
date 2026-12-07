@@ -101,18 +101,29 @@ export async function startReceiptUpload(input: {
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
     let receipt;
     try {
-        receipt = await tenantPrisma.expenseReceipt.create({
-            data: {
-                id: receiptId,
+        receipt = await tenantPrisma.$transaction(async (tx) => {
+            const created = await tx.expenseReceipt.create({
+                data: {
+                    id: receiptId,
+                    organizationId,
+                    expenseId,
+                    uploadedById: member.id,
+                    objectKey,
+                    originalFileName: safeFileName(input.fileName),
+                    contentType: input.contentType,
+                    byteSize: input.byteSize,
+                    uploadExpiresAt: expiresAt,
+                },
+            });
+            await recordAudit({
                 organizationId,
-                expenseId,
-                uploadedById: member.id,
-                objectKey,
-                originalFileName: safeFileName(input.fileName),
-                contentType: input.contentType,
-                byteSize: input.byteSize,
-                uploadExpiresAt: expiresAt,
-            },
+                actorMemberId: member.id,
+                entityType: "ExpenseReceipt",
+                entityId: created.id,
+                action: "upload_started",
+                after: { expenseId, contentType: input.contentType, byteSize: input.byteSize },
+            }, tx);
+            return created;
         });
     } catch (error) {
         // The partial unique index is the final protection against two tabs
@@ -124,9 +135,12 @@ export async function startReceiptUpload(input: {
     }
 
     if (!isReceiptStorageConfigured()) {
-        await tenantPrisma.expenseReceipt.update({
-            where: { id: receipt.id },
-            data: { status: ReceiptUploadStatus.FAILED, failedAt: new Date(), failureReason: "Storage is not configured." },
+        await tenantPrisma.$transaction(async (tx) => {
+            await tx.expenseReceipt.update({
+                where: { id: receipt.id },
+                data: { status: ReceiptUploadStatus.FAILED, failedAt: new Date(), failureReason: "Storage is not configured." },
+            });
+            await recordAudit({ organizationId, actorMemberId: member.id, entityType: "ExpenseReceipt", entityId: receipt.id, action: "upload_failed", after: { reason: "Storage is not configured." } }, tx);
         });
         return { receiptId: receipt.id, status: ReceiptUploadStatus.FAILED, message: "Receipt storage is not configured yet. Your expense is still saved; retry after S3 is configured." };
     }
@@ -135,9 +149,12 @@ export async function startReceiptUpload(input: {
         const post = await createReceiptUploadPost({ objectKey, contentType: input.contentType as ReceiptContentType });
         return { receiptId: receipt.id, status: ReceiptUploadStatus.PENDING_UPLOAD, post };
     } catch {
-        await tenantPrisma.expenseReceipt.update({
-            where: { id: receipt.id },
-            data: { status: ReceiptUploadStatus.FAILED, failedAt: new Date(), failureReason: "Could not prepare upload." },
+        await tenantPrisma.$transaction(async (tx) => {
+            await tx.expenseReceipt.update({
+                where: { id: receipt.id },
+                data: { status: ReceiptUploadStatus.FAILED, failedAt: new Date(), failureReason: "Could not prepare upload." },
+            });
+            await recordAudit({ organizationId, actorMemberId: member.id, entityType: "ExpenseReceipt", entityId: receipt.id, action: "upload_failed", after: { reason: "Could not prepare upload." } }, tx);
         });
         return { receiptId: receipt.id, status: ReceiptUploadStatus.FAILED, message: "Could not prepare the upload. Your expense is still saved; please retry." };
     }
@@ -163,30 +180,29 @@ export async function confirmReceiptUpload(input: {
         if (!hasExpectedReceiptSignature(receipt.contentType as ReceiptContentType, bytes)) {
             throw new ValidationAppError("The uploaded file did not have the expected receipt format.");
         }
-        const claimed = await tenantPrisma.expenseReceipt.updateMany({
-            where: { id: receipt.id, status: ReceiptUploadStatus.PENDING_UPLOAD },
-            data: {
-                status: ReceiptUploadStatus.UPLOADED,
-                uploadedAt: new Date(),
-                failedAt: null,
-                failureReason: null,
-                extractionStatus: input.useAiExtraction ? ReceiptExtractionStatus.PENDING : ReceiptExtractionStatus.NOT_REQUESTED,
-                extractionConsentAt: input.useAiExtraction ? new Date() : null,
-            },
-        });
-        if (claimed.count !== 1) {
-            const current = await tenantPrisma.expenseReceipt.findFirst({ where: { id: receipt.id } });
-            if (current?.status === ReceiptUploadStatus.UPLOADED) return { receipt: current, extraction: current.extraction };
-            throw new ConflictAppError("This receipt upload is already being processed. Please retry shortly.");
-        }
-        const updated = await tenantPrisma.expenseReceipt.findFirstOrThrow({ where: { id: receipt.id } });
-        await recordAudit({
-            organizationId: input.organizationId,
-            actorMemberId: member.id,
-            entityType: "ExpenseReceipt",
-            entityId: receipt.id,
-            action: "upload_confirmed",
-            after: { expenseId: input.expenseId, usedAiExtraction: input.useAiExtraction },
+        const updated = await tenantPrisma.$transaction(async (tx) => {
+            const now = new Date();
+            const claimed = await tx.expenseReceipt.updateMany({
+                where: { id: receipt.id, organizationId: input.organizationId, status: ReceiptUploadStatus.PENDING_UPLOAD },
+                data: {
+                    status: ReceiptUploadStatus.UPLOADED,
+                    uploadedAt: now,
+                    failedAt: null,
+                    failureReason: null,
+                    extractionStatus: input.useAiExtraction ? ReceiptExtractionStatus.PENDING : ReceiptExtractionStatus.NOT_REQUESTED,
+                    extractionConsentAt: input.useAiExtraction ? now : null,
+                },
+            });
+            if (claimed.count !== 1) throw new ConflictAppError("This receipt upload is already being processed. Please retry shortly.");
+            await recordAudit({
+                organizationId: input.organizationId,
+                actorMemberId: member.id,
+                entityType: "ExpenseReceipt",
+                entityId: receipt.id,
+                action: "upload_confirmed",
+                after: { expenseId: input.expenseId, usedAiExtraction: input.useAiExtraction },
+            }, tx);
+            return tx.expenseReceipt.findFirstOrThrow({ where: { id: receipt.id, organizationId: input.organizationId } });
         });
         const extraction = input.useAiExtraction ? await extractReceiptSuggestions(input.organizationId, receipt.id) : null;
         return { receipt: updated, extraction };
@@ -264,30 +280,41 @@ export async function deleteReceipt(input: { organizationId: string; expenseId: 
     const deletedAt = new Date();
     // Hide it first, then remove the private object. If S3 rejects the deletion,
     // restore the receipt so the user never sees a missing attachment as removed.
-    const hidden = await tenantPrisma.expenseReceipt.updateMany({
-        where: { id: receipt.id, deletedAt: null },
-        data: { deletedAt, deletedById: member.id },
+    await tenantPrisma.$transaction(async (tx) => {
+        const hidden = await tx.expenseReceipt.updateMany({
+            where: { id: receipt.id, organizationId: input.organizationId, deletedAt: null },
+            data: { deletedAt, deletedById: member.id },
+        });
+        if (hidden.count !== 1) throw new ConflictAppError("This receipt was already changed. Refresh and try again.");
+        await recordAudit({
+            organizationId: input.organizationId,
+            actorMemberId: member.id,
+            entityType: "ExpenseReceipt",
+            entityId: receipt.id,
+            action: "delete_requested",
+            before: { fileName: receipt.originalFileName, expenseId: input.expenseId },
+        }, tx);
     });
-    if (hidden.count !== 1) throw new ConflictAppError("This receipt was already changed. Refresh and try again.");
 
     try {
         await deleteReceiptObject(receipt.objectKey);
     } catch {
-        await tenantPrisma.expenseReceipt.updateMany({
-            where: { id: receipt.id, deletedAt },
-            data: { deletedAt: null, deletedById: null },
+        await tenantPrisma.$transaction(async (tx) => {
+            await tx.expenseReceipt.updateMany({
+                where: { id: receipt.id, organizationId: input.organizationId, deletedAt },
+                data: { deletedAt: null, deletedById: null },
+            });
+            await recordAudit({
+                organizationId: input.organizationId,
+                actorMemberId: member.id,
+                entityType: "ExpenseReceipt",
+                entityId: receipt.id,
+                action: "delete_compensated",
+                after: { reason: "Private storage deletion failed." },
+            }, tx);
         });
         throw new ConflictAppError("The receipt could not be removed from private storage. Please retry.");
     }
-
-    await recordAudit({
-        organizationId: input.organizationId,
-        actorMemberId: member.id,
-        entityType: "ExpenseReceipt",
-        entityId: receipt.id,
-        action: "delete",
-        before: { fileName: receipt.originalFileName, expenseId: input.expenseId },
-    });
 }
 
 export async function applyReceiptSuggestion(input: {
@@ -308,8 +335,8 @@ export async function applyReceiptSuggestion(input: {
             data: { extractionStatus: ReceiptExtractionStatus.REVIEWED, extractionReviewedAt: new Date() },
         });
         if (claimed.count !== 1) throw new ConflictAppError("This receipt suggestion is no longer available. Refresh and try again.");
-        await tx.expense.update({
-            where: { id: receipt.expenseId },
+        const expenseUpdate = await tx.expense.updateMany({
+            where: { id: receipt.expenseId, organizationId: input.organizationId, status: ExpenseStatus.PENDING, isArchived: false },
             data: {
                 title: input.title?.trim() || undefined,
                 amount: input.amount ? input.amount : undefined,
@@ -317,17 +344,22 @@ export async function applyReceiptSuggestion(input: {
                 notes: input.notes?.trim() || undefined,
             },
         });
+        if (expenseUpdate.count !== 1) {
+            throw new ConflictAppError("Receipt suggestions can only update an active pending expense. Use a correction for an approved expense.");
+        }
+        await recordAudit({ organizationId: input.organizationId, actorMemberId: member.id, entityType: "ExpenseReceipt", entityId: receipt.id, action: "ai_suggestion_reviewed" }, tx);
     });
-    await recordAudit({ organizationId: input.organizationId, actorMemberId: member.id, entityType: "ExpenseReceipt", entityId: receipt.id, action: "ai_suggestion_reviewed" });
 }
 
 export async function markReceiptUploadFailed(input: { organizationId: string; expenseId: string; receiptId: string }) {
     const { member, tenantPrisma } = await getManageableExpense(input.organizationId, input.expenseId);
-    const updated = await tenantPrisma.expenseReceipt.updateMany({
-        where: { id: input.receiptId, expenseId: input.expenseId, status: ReceiptUploadStatus.PENDING_UPLOAD },
-        data: { status: ReceiptUploadStatus.FAILED, failedAt: new Date(), failureReason: "Browser upload did not complete. Retry the attachment." },
+    await tenantPrisma.$transaction(async (tx) => {
+        const updated = await tx.expenseReceipt.updateMany({
+            where: { id: input.receiptId, organizationId: input.organizationId, expenseId: input.expenseId, status: ReceiptUploadStatus.PENDING_UPLOAD },
+            data: { status: ReceiptUploadStatus.FAILED, failedAt: new Date(), failureReason: "Browser upload did not complete. Retry the attachment." },
+        });
+        if (updated.count) {
+            await recordAudit({ organizationId: input.organizationId, actorMemberId: member.id, entityType: "ExpenseReceipt", entityId: input.receiptId, action: "upload_failed" }, tx);
+        }
     });
-    if (updated.count) {
-        await recordAudit({ organizationId: input.organizationId, actorMemberId: member.id, entityType: "ExpenseReceipt", entityId: input.receiptId, action: "upload_failed" });
-    }
 }

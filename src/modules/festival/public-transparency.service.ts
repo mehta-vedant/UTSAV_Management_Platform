@@ -1,5 +1,7 @@
 import { getTenantPrisma } from "@/lib/access-control";
 import { ExpenseStatus } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import { adjustedExpenseAmount, getApprovedExpenseLedger } from "@/modules/finance/expense-correction.service";
 
 export async function getFullAuditTrail(organizationId: string, limit = 500) {
     const tenantPrisma = getTenantPrisma(organizationId);
@@ -30,6 +32,7 @@ export async function getFullAuditTrail(organizationId: string, limit = 500) {
                 category: true,
                 requestedAt: true,
                 event: { select: { title: true } },
+                corrections: { where: { status: "APPROVED" }, select: { amountDelta: true, status: true } },
             },
             orderBy: { requestedAt: "desc" },
             take: limit,
@@ -53,7 +56,7 @@ export async function getFullAuditTrail(organizationId: string, limit = 500) {
         type: "EXPENSE" as const,
         source: "Audited Purchase",
         title: e.title,
-        amount: Number(e.amount),
+        amount: Number(adjustedExpenseAmount(e)),
         date: e.requestedAt,
         category: e.category,
         eventTitle: e.event?.title || null,
@@ -68,24 +71,20 @@ export async function getFullAuditTrail(organizationId: string, limit = 500) {
 export async function getTransparencyStats(organizationId: string) {
     const tenantPrisma = getTenantPrisma(organizationId);
 
-    const [donationAgg, expenseAgg] = await Promise.all([
+    const [donationAgg, approvedExpenseLedger] = await Promise.all([
         tenantPrisma.donation.aggregate({
             where: { isArchived: false },
             _sum: { amount: true },
             _count: { _all: true }
         }),
-        tenantPrisma.expense.aggregate({
-            where: { status: ExpenseStatus.APPROVED, isArchived: false },
-            _sum: { amount: true },
-            _count: { _all: true }
-        })
+        getApprovedExpenseLedger(organizationId)
     ]);
 
     return {
         totalDonations: Number(donationAgg._sum.amount || 0),
         donationCount: donationAgg._count._all,
-        totalExpenses: Number(expenseAgg._sum.amount || 0),
-        expenseCount: expenseAgg._count._all,
+        totalExpenses: Number(approvedExpenseLedger.reduce((sum, expense) => sum.add(expense.adjustedAmount), new Prisma.Decimal(0))),
+        expenseCount: approvedExpenseLedger.length,
         auditHealth: 100
     };
 }
@@ -102,7 +101,7 @@ export async function getPublicSchedule(organizationId: string) {
             },
             expenses: {
                 where: { isArchived: false, status: ExpenseStatus.APPROVED },
-                select: { amount: true }
+                select: { amount: true, corrections: { where: { status: "APPROVED" }, select: { amountDelta: true, status: true } } }
             }
         },
         orderBy: { startTime: "asc" }
@@ -110,7 +109,7 @@ export async function getPublicSchedule(organizationId: string) {
 
     return events.map((event) => {
         const totalCollected = event.donations.reduce((sum, donation) => sum + Number(donation.amount), 0);
-        const totalSpent = event.expenses.reduce((sum, expense) => sum + Number(expense.amount), 0);
+        const totalSpent = event.expenses.reduce((sum, expense) => sum + Number(adjustedExpenseAmount(expense)), 0);
 
         return {
             id: event.id,

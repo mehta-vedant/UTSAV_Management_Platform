@@ -4,14 +4,14 @@ import { getPublicFinancialOverview } from "./public-financial.service";
 
 const mocks = vi.hoisted(() => ({
     aggregateDonation: vi.fn(),
-    aggregateExpense: vi.fn(),
+    findExpenses: vi.fn(),
     findOrganization: vi.fn(),
 }));
 
 vi.mock("@/lib/access-control", () => ({
     getTenantPrisma: () => ({
         donation: { aggregate: mocks.aggregateDonation },
-        expense: { aggregate: mocks.aggregateExpense },
+        expense: { findMany: mocks.findExpenses },
     }),
 }));
 
@@ -25,7 +25,7 @@ describe("getPublicFinancialOverview", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.aggregateDonation.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(1000) } });
-        mocks.aggregateExpense.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(250) } });
+        mocks.findExpenses.mockResolvedValue([{ amount: new Prisma.Decimal(250), corrections: [] }]);
         mocks.findOrganization.mockResolvedValue({
             type: "FESTIVAL",
             openingBalance: new Prisma.Decimal(5000),
@@ -54,5 +54,17 @@ describe("getPublicFinancialOverview", () => {
         await expect(getPublicFinancialOverview("club_1")).rejects.toThrow(
             "This public Festival page is not available for Clubs."
         );
+    });
+
+    it("includes approved correction deltas exactly once in public expense totals", async () => {
+        mocks.findExpenses.mockResolvedValue([{
+            amount: new Prisma.Decimal(250),
+            corrections: [{ amountDelta: new Prisma.Decimal(-50), status: "APPROVED" }],
+        }]);
+
+        const result = await getPublicFinancialOverview("org_1");
+
+        expect(result.totalExpenses.toString()).toBe("200");
+        expect(result.remainingBalance.toString()).toBe("5800");
     });
 });

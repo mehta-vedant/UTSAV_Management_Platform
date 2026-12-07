@@ -10,6 +10,7 @@ import { inviteMember } from "@/modules/core/invitation.service";
 import { actionFailure } from "@/lib/action-response";
 import { withAction, withActionNoReturn } from "@/lib/action";
 import { NotFoundAppError } from "@/lib/errors";
+import { record as recordAudit } from "@/modules/core/audit.service";
 
 const InviteMemberSchema = z.object({
     organizationId: z.string(),
@@ -51,7 +52,7 @@ export async function inviteMemberAction(data: z.infer<typeof InviteMemberSchema
             eventId: validated.eventId,
             skipEmail: validated.skipEmail,
         });
-        return { emailSent: result.emailSent, skippedEmail: validated.skipEmail };
+        return { emailQueued: result.emailQueued, skippedEmail: validated.skipEmail };
     }, { paths: [{ path: "/[orgSlug]/dashboard/members", type: "page" }] });
 }
 
@@ -116,14 +117,23 @@ export async function archiveMemberAction(organizationId: string, memberId: stri
 }
 
 export async function revokeInvitationAction(organizationId: string, invitationId: string) {
-    await requirePermission(organizationId, "members:manage");
+    const { member } = await requirePermission(organizationId, "members:manage");
 
     return withActionNoReturn(async () => {
-        const tenantPrisma = getTenantPrisma(organizationId);
-        const result = await tenantPrisma.organizationInvitation.deleteMany({
-            where: { id: invitationId, organizationId }
+        await prisma.$transaction(async (tx) => {
+            const result = await tx.organizationInvitation.updateMany({
+                where: { id: invitationId, organizationId, accepted: false, revokedAt: null },
+                data: { revokedAt: new Date() },
+            });
+            if (result.count === 0) throw new NotFoundAppError("Invitation not found or no longer revocable in this organization.");
+            await recordAudit({
+                organizationId,
+                actorMemberId: member.id,
+                entityType: "OrganizationInvitation",
+                entityId: invitationId,
+                action: "revoke",
+            }, tx);
         });
-        if (result.count === 0) throw new NotFoundAppError("Invitation not found in this organization.");
     }, { paths: [{ path: "/[orgSlug]/dashboard/members", type: "page" }] });
 }
 

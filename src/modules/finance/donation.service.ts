@@ -256,33 +256,33 @@ export async function updateDonation(
 ) {
     const { member } = await requirePermission(organizationId, "finance:update");
 
-    const tenantPrisma = getTenantPrisma(organizationId);
-
     if (data.eventId) {
-        const event = await tenantPrisma.event.findFirst({ where: { id: data.eventId, isArchived: false }, select: { id: true } });
+        const event = await prisma.event.findFirst({ where: { id: data.eventId, organizationId, isArchived: false }, select: { id: true } });
         if (!event) throw new ValidationAppError("Choose an active event in this organization.");
     }
-
-    const before = await tenantPrisma.donation.findUnique({ where: { id: donationId } });
-    const donation = await tenantPrisma.donation.update({
-        where: { id: donationId },
-        data: {
-            ...data,
-            amount: data.amount ? new Prisma.Decimal(data.amount.toString()) : undefined,
-        }
+    if (data.amount !== undefined && new Prisma.Decimal(data.amount.toString()).lte(0)) {
+        throw new ValidationAppError("Amount must be greater than zero.");
+    }
+    return prisma.$transaction(async (tx) => {
+        const before = await tx.donation.findFirst({ where: { id: donationId, organizationId, isArchived: false } });
+        if (!before) throw new ValidationAppError("Donation not found in this organization.");
+        const updated = await tx.donation.updateMany({
+            where: { id: donationId, organizationId, isArchived: false },
+            data: { ...data, amount: data.amount !== undefined ? new Prisma.Decimal(data.amount.toString()) : undefined },
+        });
+        if (updated.count !== 1) throw new ValidationAppError("Donation was changed by another request.");
+        const donation = await tx.donation.findFirstOrThrow({ where: { id: donationId, organizationId } });
+        await recordAudit({
+            organizationId,
+            actorMemberId: member.id,
+            entityType: "Donation",
+            entityId: donationId,
+            action: "update",
+            before: { amount: before.amount.toString(), category: before.category, paymentMode: before.paymentMode },
+            after: { amount: donation.amount.toString(), category: donation.category, paymentMode: donation.paymentMode },
+        }, tx);
+        return donation;
     });
-
-    await recordAudit({
-        organizationId,
-        actorMemberId: member.id,
-        entityType: "Donation",
-        entityId: donationId,
-        action: "update",
-        before: before ? { amount: before.amount.toString(), category: before.category, paymentMode: before.paymentMode } : undefined,
-        after: { amount: donation.amount.toString(), category: donation.category, paymentMode: donation.paymentMode },
-    });
-
-    return donation;
 }
 
 /**
@@ -291,23 +291,22 @@ export async function updateDonation(
 export async function archiveDonation(organizationId: string, donationId: string) {
     const { member } = await requirePermission(organizationId, "finance:update");
 
-    const tenantPrisma = getTenantPrisma(organizationId);
-
-    const donation = await tenantPrisma.donation.update({
-        where: { id: donationId },
-        data: { isArchived: true, archivedAt: new Date(), archivedById: member.id }
+    return prisma.$transaction(async (tx) => {
+        const archived = await tx.donation.updateMany({
+            where: { id: donationId, organizationId, isArchived: false },
+            data: { isArchived: true, archivedAt: new Date(), archivedById: member.id },
+        });
+        if (archived.count !== 1) throw new ValidationAppError("Donation not found or already archived.");
+        await recordAudit({
+            organizationId,
+            actorMemberId: member.id,
+            entityType: "Donation",
+            entityId: donationId,
+            action: "archive",
+            after: { isArchived: true },
+        }, tx);
+        return tx.donation.findFirstOrThrow({ where: { id: donationId, organizationId } });
     });
-
-    await recordAudit({
-        organizationId,
-        actorMemberId: member.id,
-        entityType: "Donation",
-        entityId: donationId,
-        action: "archive",
-        after: { isArchived: true },
-    });
-
-    return donation;
 }
 
 function isDonationCategory(value: string): value is DonationCategory {

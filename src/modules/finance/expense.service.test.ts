@@ -4,6 +4,7 @@ import { approveExpense } from "./expense.service";
 const mocks = vi.hoisted(() => ({
     updateMany: vi.fn(),
     createAudit: vi.fn(),
+    transaction: vi.fn(),
 }));
 
 vi.mock("@/lib/access-control", () => ({
@@ -20,9 +21,14 @@ vi.mock("@/modules/core/audit.service", () => ({
     record: mocks.createAudit,
 }));
 
+vi.mock("@/lib/prisma", () => ({
+    prisma: { $transaction: mocks.transaction },
+}));
+
 describe("ExpenseService", () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.transaction.mockImplementation(async (callback) => callback({ expense: { updateMany: mocks.updateMany } }));
     });
 
     it("returns a helpful conflict when approving an already processed expense", async () => {
@@ -45,7 +51,8 @@ describe("ExpenseService", () => {
                 entityType: "Expense",
                 entityId: "expense_1",
                 action: "approve",
-            })
+            }),
+            expect.anything(),
         );
     });
 });

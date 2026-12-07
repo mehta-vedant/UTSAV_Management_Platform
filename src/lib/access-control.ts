@@ -185,6 +185,7 @@ export const getTenantPrisma = (organizationId: string) => {
                     const tenantModels = [
                         "Donation",
                         "Expense",
+                        "ExpenseCorrection",
                         "OrganizationMember",
                         "BhogItem",
                         "Volunteer",
@@ -195,6 +196,7 @@ export const getTenantPrisma = (organizationId: string) => {
                         "EventAssignment",
                         "EventRegistration",
                         "OrganizationInvitation",
+                        "OutboxEvent",
                     ];
 
                     if (tenantModels.includes(model)) {

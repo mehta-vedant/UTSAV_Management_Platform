@@ -1,5 +1,6 @@
 import { requirePermission, getTenantPrisma } from "@/lib/access-control";
 import { DonationCategory, ExpenseCategory, ExpenseStatus, PaymentMode, Prisma } from "@prisma/client";
+import { adjustedExpenseAmount, getApprovedExpenseLedger } from "@/modules/finance/expense-correction.service";
 
 export type TimeBucket = "daily" | "weekly" | "monthly";
 
@@ -65,9 +66,8 @@ export async function getReportsData(
 
     const [
         donationCategoriesRaw,
-        expenseCategoryBreakdown,
+        approvedExpenseLedger,
         incomePaymentRaw,
-        expensePaymentRaw,
         eventRows,
     ] = await Promise.all([
         // Donation category breakdown (all active donations)
@@ -77,23 +77,11 @@ export async function getReportsData(
             _sum: { amount: true },
             _count: { _all: true },
         }),
-        // Expense category breakdown (only APPROVED, matching the ledger's spend definition)
-        tenantPrisma.expense.groupBy({
-            by: ["category"],
-            where: { status: ExpenseStatus.APPROVED, isArchived: false },
-            _sum: { amount: true },
-            _count: { _all: true },
-        }),
+        getApprovedExpenseLedger(organizationId),
         // Donation payment mode totals
         tenantPrisma.donation.groupBy({
             by: ["paymentMode"],
             where: { isArchived: false },
-            _sum: { amount: true },
-        }),
-        // Approved expense payment mode totals
-        tenantPrisma.expense.groupBy({
-            by: ["paymentMode"],
-            where: { status: ExpenseStatus.APPROVED, isArchived: false },
             _sum: { amount: true },
         }),
         // Event budget utilization
@@ -105,7 +93,7 @@ export async function getReportsData(
                 budgetTarget: true,
                 expenses: {
                     where: { status: ExpenseStatus.APPROVED, isArchived: false },
-                    select: { amount: true },
+                    select: { amount: true, corrections: { where: { status: "APPROVED" }, select: { amountDelta: true, status: true } } },
                 },
             },
         }),
@@ -116,10 +104,7 @@ export async function getReportsData(
         where: { isArchived: false },
         select: { amount: true, receivedAt: true },
     });
-    const expenses = await tenantPrisma.expense.findMany({
-        where: { status: ExpenseStatus.APPROVED, isArchived: false },
-        select: { amount: true, requestedAt: true },
-    });
+    const expenses = approvedExpenseLedger.map((expense) => ({ amount: expense.adjustedAmount, requestedAt: expense.requestedAt }));
 
     const cashFlow = buildCashFlow(donations, expenses, bucket);
 
@@ -129,22 +114,25 @@ export async function getReportsData(
         count: d._count._all,
     }));
 
-    const expenseCategories = expenseCategoryBreakdown.map((e) => ({
-        category: e.category.replace("_", " "),
-        amount: Number(e._sum.amount || 0),
-        count: e._count._all,
-    }));
+    const expenseCategoryMap = new Map<string, { amount: Prisma.Decimal; count: number }>();
+    const expensePaymentMap = new Map<string, Prisma.Decimal>();
+    for (const expense of approvedExpenseLedger) {
+        const category = expenseCategoryMap.get(expense.category) || { amount: new Prisma.Decimal(0), count: 0 };
+        category.amount = category.amount.add(expense.adjustedAmount);
+        category.count += 1;
+        expenseCategoryMap.set(expense.category, category);
+        expensePaymentMap.set(expense.paymentMode, (expensePaymentMap.get(expense.paymentMode) || new Prisma.Decimal(0)).add(expense.adjustedAmount));
+    }
+    const expenseCategories = Array.from(expenseCategoryMap.entries()).map(([category, value]) => ({ category: category.replace("_", " "), amount: value.amount.toNumber(), count: value.count }));
 
     const incomePaymentModes = orderPaymentModes(
         incomePaymentRaw.map((p) => ({ mode: p.paymentMode, amount: Number(p._sum.amount || 0) }))
     );
 
-    const expensePaymentModes = orderPaymentModes(
-        expensePaymentRaw.map((p) => ({ mode: p.paymentMode, amount: Number(p._sum.amount || 0) }))
-    );
+    const expensePaymentModes = orderPaymentModes(Array.from(expensePaymentMap.entries()).map(([mode, amount]) => ({ mode, amount: amount.toNumber() })));
 
     const eventBudgets: EventBudgetRow[] = eventRows.map((event) => {
-        const spent = event.expenses.reduce((sum, e) => sum + Number(e.amount), 0);
+        const spent = event.expenses.reduce((sum, e) => sum + Number(adjustedExpenseAmount(e)), 0);
         const budgetTarget = Number(event.budgetTarget || 0);
         const remaining = Math.max(0, budgetTarget - spent);
         return {
@@ -158,7 +146,7 @@ export async function getReportsData(
     });
 
     const totalDonations = donationCategoriesRaw.reduce((sum, d) => sum + Number(d._sum.amount || 0), 0);
-    const totalApprovedExpenses = expenseCategoryBreakdown.reduce((sum, e) => sum + Number(e._sum.amount || 0), 0);
+    const totalApprovedExpenses = approvedExpenseLedger.reduce((sum, expense) => sum + expense.adjustedAmount.toNumber(), 0);
 
     return {
         cashFlow,
@@ -172,7 +160,7 @@ export async function getReportsData(
             totalApprovedExpenses,
             balance: totalDonations - totalApprovedExpenses,
             donationCount: donationCategoriesRaw.reduce((sum, d) => sum + d._count._all, 0),
-            approvedExpenseCount: expenseCategoryBreakdown.reduce((sum, e) => sum + e._count._all, 0),
+            approvedExpenseCount: approvedExpenseLedger.length,
             eventCount: eventRows.length,
         },
     };

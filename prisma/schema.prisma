@@ -101,8 +101,10 @@ model Organization {
   eventAssignments        EventAssignment[]
   eventRegistrations      EventRegistration[]
   expenses                Expense[]
+  expenseCorrections      ExpenseCorrection[]
   expenseReceipts         ExpenseReceipt[]
   invitations             OrganizationInvitation[]
+  outboxEvents            OutboxEvent[]
   members                 OrganizationMember[]
   volunteers              Volunteer[]
   tasks                   VolunteerTask[]
@@ -125,6 +127,8 @@ model OrganizationMember {
   receiptsDeleted  ExpenseReceipt[] @relation("ReceiptDeletedBy")
   expensesAdded    Expense[]                @relation("ExpenseAddedBy")
   expensesApproved Expense[]                @relation("ExpenseApprovedBy")
+  correctionsRequested ExpenseCorrection[]  @relation("ExpenseCorrectionRequestedBy")
+  correctionsApproved  ExpenseCorrection[]  @relation("ExpenseCorrectionApprovedBy")
   invitationsSent  OrganizationInvitation[]
   organization     Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user             User?                    @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -190,10 +194,38 @@ model Expense {
   event          Event?              @relation(fields: [eventId], references: [id])
   organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   receipts       ExpenseReceipt[]
+  corrections    ExpenseCorrection[]
 
   @@index([organizationId])
   @@index([eventId])
   @@index([status])
+  @@unique([id, organizationId])
+}
+
+// Corrections are append-only financial adjustments. The original approved
+// expense remains unchanged; reports use approved corrections as signed deltas.
+model ExpenseCorrection {
+  id            String                  @id @default(cuid())
+  organizationId String
+  expenseId     String
+  amountDelta   Decimal                 @db.Decimal(12, 2)
+  reason        String
+  status        ExpenseCorrectionStatus @default(PENDING)
+  requestedById String
+  approvedById  String?
+  requestedAt   DateTime                @default(now())
+  approvedAt    DateTime?
+  rejectedAt    DateTime?
+  processedAt   DateTime?
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+  organization  Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  expense       Expense                  @relation(fields: [expenseId], references: [id], onDelete: Restrict)
+  requestedBy   OrganizationMember       @relation("ExpenseCorrectionRequestedBy", fields: [requestedById], references: [id], onDelete: Restrict)
+  approvedBy    OrganizationMember?      @relation("ExpenseCorrectionApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, status])
+  @@index([expenseId, status])
 }
 
 model BhogItem {
@@ -395,6 +427,28 @@ model AuditLog {
   @@index([entityType, entityId])
 }
 
+// Database-backed queue for effects that cannot participate in a PostgreSQL
+// transaction, such as sending an invitation email. A worker claims, retries,
+// and records delivery after the business transaction commits.
+model OutboxEvent {
+  id             String             @id @default(cuid())
+  organizationId String
+  type           OutboxEventType
+  payload        Json
+  status         OutboxEventStatus  @default(PENDING)
+  attempts       Int                @default(0)
+  availableAt    DateTime           @default(now())
+  claimedAt      DateTime?
+  processedAt    DateTime?
+  lastError      String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([status, availableAt])
+  @@index([organizationId, createdAt])
+}
+
 enum OrganizationRole {
   ADMIN
   TREASURER
@@ -406,6 +460,23 @@ enum ExpenseStatus {
   PENDING
   APPROVED
   REJECTED
+}
+
+enum ExpenseCorrectionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum OutboxEventType {
+  INVITATION_EMAIL
+}
+
+enum OutboxEventStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  FAILED
 }
 
 enum DonationCategory {

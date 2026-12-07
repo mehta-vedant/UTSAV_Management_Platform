@@ -21,7 +21,10 @@ export type Permission =
     | "org:manage"
     | "audit:read"
     | "public:read"
-    | "public:manage";
+    | "public:manage"
+    | "knowledge:read"
+    | "knowledge:query"
+    | "knowledge:manage";
 
 const rolePermissions: Record<OrganizationRole, Permission[]> = {
     [OrganizationRole.ADMIN]: [
@@ -42,6 +45,9 @@ const rolePermissions: Record<OrganizationRole, Permission[]> = {
         "audit:read",
         "public:read",
         "public:manage",
+        "knowledge:read",
+        "knowledge:query",
+        "knowledge:manage",
     ],
     [OrganizationRole.TREASURER]: [
         "finance:read",
@@ -53,6 +59,8 @@ const rolePermissions: Record<OrganizationRole, Permission[]> = {
         "bhog:read",
         "audit:read",
         "public:read",
+        "knowledge:read",
+        "knowledge:query",
     ],
     [OrganizationRole.COMMITTEE_MEMBER]: [
         "finance:read",
@@ -64,6 +72,9 @@ const rolePermissions: Record<OrganizationRole, Permission[]> = {
         "tasks:updateOwn",
         "bhog:read",
         "public:read",
+        "knowledge:read",
+        "knowledge:query",
+        "knowledge:manage",
     ],
     [OrganizationRole.VOLUNTEER]: [
         "tasks:updateOwn",
@@ -197,6 +208,10 @@ export const getTenantPrisma = (organizationId: string) => {
                         "EventRegistration",
                         "OrganizationInvitation",
                         "OutboxEvent",
+                        "OrganizationDocument",
+                        "DocumentVersion",
+                        "DocumentChunk",
+                        "DocumentIngestionJob",
                     ];
 
                     if (tenantModels.includes(model)) {

@@ -1,4 +1,5 @@
 import { getTenantPrisma } from "@/lib/access-control";
+import { adjustedExpenseAmount } from "@/modules/finance/expense-correction.service";
 
 export async function getEventFinancialSummary(organizationId: string, eventId: string) {
     const tenantPrisma = getTenantPrisma(organizationId);
@@ -11,14 +12,14 @@ export async function getEventFinancialSummary(organizationId: string, eventId: 
             },
             expenses: {
                 where: { isArchived: false, status: "APPROVED" },
-                select: { amount: true }
+                select: { amount: true, corrections: { where: { status: "APPROVED" }, select: { amountDelta: true, status: true } } }
             }
         }
     });
 
     if (!event) throw new Error("Event not found");
 
-    const totalExpenses = event.expenses.reduce((sum, e) => sum + Number(e.amount), 0);
+    const totalExpenses = event.expenses.reduce((sum, e) => sum + Number(adjustedExpenseAmount(e)), 0);
     const totalCollections = event.donations.reduce((sum, d) => sum + Number(d.amount), 0);
     const budgetTarget = event.budgetTarget ? Number(event.budgetTarget) : 0;
     const available = budgetTarget + totalCollections;

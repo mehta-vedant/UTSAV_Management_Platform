@@ -1,5 +1,6 @@
 import { getTenantPrisma } from "@/lib/access-control";
 import { Prisma, ExpenseStatus } from "@prisma/client";
+import { adjustedExpenseAmount } from "@/modules/finance/expense-correction.service";
 
 export interface OrganizationFinancialSummary {
     totalSpent: Prisma.Decimal;
@@ -27,7 +28,7 @@ export async function getOrganizationSummary(organizationId: string): Promise<Or
                         status: ExpenseStatus.APPROVED,
                         isArchived: false
                     },
-                    select: { amount: true }
+                    select: { amount: true, corrections: { where: { status: "APPROVED" }, select: { amountDelta: true, status: true } } }
                 }
             }
         }),
@@ -38,19 +39,19 @@ export async function getOrganizationSummary(organizationId: string): Promise<Or
                 status: ExpenseStatus.APPROVED,
                 isArchived: false
             },
-            select: { amount: true }
+            select: { amount: true, corrections: { where: { status: "APPROVED" }, select: { amountDelta: true, status: true } } }
         })
     ]);
 
     const organizationSpent = orgLevelExpenses.reduce(
-        (sum, exp) => sum.add(exp.amount),
+        (sum, exp) => sum.add(adjustedExpenseAmount(exp)),
         new Prisma.Decimal(0)
     );
 
     let eventSpentTotal = new Prisma.Decimal(0);
     const eventBreakdown = eventsWithExpenses.map(event => {
         const spent = event.expenses.reduce(
-            (sum, exp) => sum.add(exp.amount),
+            (sum, exp) => sum.add(adjustedExpenseAmount(exp)),
             new Prisma.Decimal(0)
         );
 

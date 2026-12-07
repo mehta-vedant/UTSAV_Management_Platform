@@ -5,6 +5,8 @@ import { createExpense, approveExpense, rejectExpense, updateExpense, archiveExp
 import { ExpenseCategory, ExpenseStatus, PaymentMode } from "@prisma/client";
 import { withActionNoReturn } from "@/lib/action";
 import { runIdempotent } from "@/lib/idempotency";
+import { requirePermission } from "@/lib/access-control";
+import { approveExpenseCorrection, rejectExpenseCorrection, requestExpenseCorrection } from "@/modules/finance/expense-correction.service";
 
 const CreateExpenseSchema = z.object({
     organizationId: z.string(),
@@ -22,10 +24,11 @@ export async function createExpenseAction(data: z.infer<typeof CreateExpenseSche
     return withActionNoReturn(async () => {
         const validated = CreateExpenseSchema.parse(data);
         const { idempotencyKey, ...expense } = validated;
-        await runIdempotent({ organizationId: validated.organizationId, key: idempotencyKey, operation: "create-expense", payload: expense, execute: () => createExpense(validated.organizationId, {
+        const { member } = await requirePermission(validated.organizationId, "finance:create");
+        await runIdempotent({ organizationId: validated.organizationId, key: idempotencyKey, operation: "create-expense", payload: expense, execute: (tx) => createExpense(validated.organizationId, {
             ...expense,
             requestedAt: new Date(expense.requestedAt),
-        }) });
+        }, { memberId: member.id, db: tx }) });
     }, { paths: [{ path: "/[orgSlug]/dashboard/expenses", type: "page" }, { path: "/", type: "layout" }] });
 }
 
@@ -64,4 +67,29 @@ export async function archiveExpenseAction(organizationId: string, expenseId: st
     return withActionNoReturn(async () => {
         await archiveExpense(organizationId, expenseId);
     }, { paths: [{ path: "/[orgSlug]/dashboard/expenses", type: "page" }, { path: "/[orgSlug]/dashboard/events/[eventId]", type: "layout" }] });
+}
+
+const CorrectionSchema = z.object({
+    organizationId: z.string(),
+    expenseId: z.string(),
+    amountDelta: z.number().finite().refine((amount) => amount !== 0, "Amount must not be zero"),
+    reason: z.string().trim().min(1).max(1_000),
+});
+
+export async function requestExpenseCorrectionAction(data: z.infer<typeof CorrectionSchema>) {
+    return withActionNoReturn(async () => {
+        await requestExpenseCorrection(CorrectionSchema.parse(data));
+    }, { paths: [{ path: "/[orgSlug]/dashboard/expenses", type: "page" }] });
+}
+
+export async function approveExpenseCorrectionAction(organizationId: string, correctionId: string) {
+    return withActionNoReturn(async () => { await approveExpenseCorrection(organizationId, correctionId); }, {
+        paths: [{ path: "/[orgSlug]/dashboard/expenses", type: "page" }],
+    });
+}
+
+export async function rejectExpenseCorrectionAction(organizationId: string, correctionId: string) {
+    return withActionNoReturn(async () => { await rejectExpenseCorrection(organizationId, correctionId); }, {
+        paths: [{ path: "/[orgSlug]/dashboard/expenses", type: "page" }],
+    });
 }

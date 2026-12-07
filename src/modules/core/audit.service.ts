@@ -1,6 +1,14 @@
 import { getTenantPrisma } from "@/lib/access-control";
 import { AuditVisibility, Prisma } from "@prisma/client";
 
+// Keep this structural so the helper accepts both Prisma transaction clients
+// and tenant-scoped Prisma extensions returned by getTenantPrisma().
+type AuditClient = {
+    auditLog: {
+        create: (args: Prisma.AuditLogCreateArgs) => unknown;
+    };
+};
+
 export async function record(input: {
     organizationId: string;
     actorMemberId?: string | null;
@@ -11,8 +19,8 @@ export async function record(input: {
     after?: Prisma.InputJsonValue | null;
     metadata?: Prisma.InputJsonValue | null;
     visibility?: AuditVisibility;
-}) {
-    const tenantPrisma = getTenantPrisma(input.organizationId);
+}, client?: AuditClient) {
+    const tenantPrisma = client || getTenantPrisma(input.organizationId);
 
     return tenantPrisma.auditLog.create({
         data: {

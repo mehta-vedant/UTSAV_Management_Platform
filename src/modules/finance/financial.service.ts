@@ -1,6 +1,7 @@
 import { getTenantPrisma, requirePermission } from "@/lib/access-control";
 import { prisma } from "@/lib/prisma";
 import { DonationCategory, ExpenseStatus, Prisma } from "@prisma/client";
+import { getApprovedExpenseLedger } from "@/modules/finance/expense-correction.service";
 
 export interface OrganizationFinancialOverviewResult {
     totalDonations: number;
@@ -31,7 +32,7 @@ export async function getOrganizationFinancialOverview(organizationId: string): 
     const tenantPrisma = getTenantPrisma(organizationId);
 
     // 3. Parallel fetching for optimal performance
-    const [funds, sponsorships, expenses, pendingExpenses, bhogItems, Organization] = await Promise.all([
+    const [funds, sponsorships, approvedExpenseLedger, pendingExpenses, bhogItems, Organization] = await Promise.all([
         // Total Funds (Internal/General - Excludes Sponsorships)
         tenantPrisma.donation.aggregate({
             where: {
@@ -50,15 +51,7 @@ export async function getOrganizationFinancialOverview(organizationId: string): 
             _sum: { amount: true },
             _count: { _all: true },
         }),
-        // Total Approved Expenses (Active only)
-        tenantPrisma.expense.aggregate({
-            where: {
-                status: ExpenseStatus.APPROVED,
-                isArchived: false
-            },
-            _sum: { amount: true },
-            _count: { _all: true },
-        }),
+        getApprovedExpenseLedger(organizationId),
         // Total Pending Expenses
         tenantPrisma.expense.aggregate({
             where: {
@@ -83,7 +76,7 @@ export async function getOrganizationFinancialOverview(organizationId: string): 
     const totalSponsorships = sponsorships._sum.amount || new Prisma.Decimal(0);
     const memberDonations = totalFunds; // Non-sponsorship donations from the app
 
-    const totalExpenses = expenses._sum.amount || new Prisma.Decimal(0);
+    const totalExpenses = approvedExpenseLedger.reduce((sum, expense) => sum.add(expense.adjustedAmount), new Prisma.Decimal(0));
     const totalPendingExpenses = pendingExpenses._sum.amount || new Prisma.Decimal(0);
     const openingBalance = Organization?.openingBalance || Organization?.budgetTarget || new Prisma.Decimal(0);
     const internalBudgetLimit = Organization?.internalBudgetLimit || null;
@@ -116,7 +109,7 @@ export async function getOrganizationFinancialOverview(organizationId: string): 
         sponsorshipCount,
 
         totalExpenses: Number(totalExpenses),
-        approvedExpenseCount: expenses._count._all,
+        approvedExpenseCount: approvedExpenseLedger.length,
         totalPendingExpenses: Number(totalPendingExpenses),
         pendingExpenseCount: pendingExpenses._count._all,
         pendingBhogCount: bhogItems,

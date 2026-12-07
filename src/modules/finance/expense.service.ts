@@ -1,8 +1,10 @@
 import { getTenantPrisma, requirePermission } from "@/lib/access-control";
+import { prisma } from "@/lib/prisma";
 import { ExpenseCategory, ExpenseStatus, PaymentMode, Prisma, ReceiptUploadStatus } from "@prisma/client";
 import { record as recordAudit } from "@/modules/core/audit.service";
 import { ConflictAppError, ValidationAppError } from "@/lib/errors";
 import { PageQuery, getPaginationArgs, paginate } from "@/lib/pagination";
+import { getApprovedExpenseLedger, adjustedExpenseAmount } from "@/modules/finance/expense-correction.service";
 
 /**
  * Create a new expense request
@@ -18,10 +20,14 @@ export async function createExpense(
         notes?: string;
         eventId?: string;
         requestedAt?: Date;
+    },
+    options?: {
+        memberId?: string;
+        db?: Prisma.TransactionClient;
     }
 ) {
     // 1. Validate Access
-    const { member } = await requirePermission(organizationId, "finance:create");
+    const memberId = options?.memberId ?? (await requirePermission(organizationId, "finance:create")).member.id;
 
     // 2. Business Logic: Validate input
     const title = data.title?.trim();
@@ -37,14 +43,15 @@ export async function createExpense(
         throw new ValidationAppError("Amount must be greater than zero.");
     }
 
-    // 3. SECURE WRITE: organizationId is auto-injected by tenantPrisma extension
-    const tenantPrisma = getTenantPrisma(organizationId);
+    // Use the idempotency transaction, when supplied, for both the expense and
+    // its audit event.
+    const db = options?.db ?? prisma;
     if (data.eventId) {
-        const event = await tenantPrisma.event.findFirst({ where: { id: data.eventId, isArchived: false }, select: { id: true } });
+        const event = await db.event.findFirst({ where: { id: data.eventId, organizationId, isArchived: false }, select: { id: true } });
         if (!event) throw new ValidationAppError("Choose an active event in this organization.");
     }
 
-    const expense = await tenantPrisma.expense.create({
+    const expense = await db.expense.create({
         data: {
             title: title,
             amount: amount,
@@ -53,7 +60,7 @@ export async function createExpense(
             notes: data.notes,
             status: ExpenseStatus.PENDING,
             requestedAt: data.requestedAt || new Date(),
-            addedById: member.id,
+            addedById: memberId,
             organizationId: organizationId,
             eventId: data.eventId,
         },
@@ -61,7 +68,7 @@ export async function createExpense(
 
     await recordAudit({
         organizationId,
-        actorMemberId: member.id,
+        actorMemberId: memberId,
         entityType: "Expense",
         entityId: expense.id,
         action: "create",
@@ -72,7 +79,7 @@ export async function createExpense(
             paymentMode: data.paymentMode || PaymentMode.CASH,
             status: ExpenseStatus.PENDING,
         },
-    });
+    }, options?.db);
 
     return expense;
 }
@@ -85,37 +92,21 @@ export async function approveExpense(organizationId: string, expenseId: string) 
     // 1. Validate Access (ADMIN or TREASURER)
     const { member } = await requirePermission(organizationId, "finance:approve");
 
-    const tenantPrisma = getTenantPrisma(organizationId);
-    // ... existing updateMany logic ...
-
-    // 2. Atomic SECURE UPDATE with Defensive Checks
-    // We use updateMany to prevent race conditions (Only updates if status is still PENDING)
-    const result = await tenantPrisma.expense.updateMany({
-        where: {
-            id: expenseId,
-            organizationId: organizationId, // Redundant safety
-            status: ExpenseStatus.PENDING,
-            isArchived: false
-        },
-        data: {
-            status: ExpenseStatus.APPROVED,
-            approvedById: member.id,
-            approvedAt: new Date(),
-            processedAt: new Date(),
-        },
-    });
-
-    if (result.count === 0) {
-        throw new ConflictAppError("This expense was already processed.");
-    }
-
-    await recordAudit({
-        organizationId,
-        actorMemberId: member.id,
-        entityType: "Expense",
-        entityId: expenseId,
-        action: "approve",
-        after: { status: ExpenseStatus.APPROVED },
+    await prisma.$transaction(async (tx) => {
+        const now = new Date();
+        const result = await tx.expense.updateMany({
+            where: { id: expenseId, organizationId, status: ExpenseStatus.PENDING, isArchived: false },
+            data: { status: ExpenseStatus.APPROVED, approvedById: member.id, approvedAt: now, processedAt: now },
+        });
+        if (result.count === 0) throw new ConflictAppError("This expense was already processed.");
+        await recordAudit({
+            organizationId,
+            actorMemberId: member.id,
+            entityType: "Expense",
+            entityId: expenseId,
+            action: "approve",
+            after: { status: ExpenseStatus.APPROVED },
+        }, tx);
     });
 
     return { success: true };
@@ -129,35 +120,21 @@ export async function rejectExpense(organizationId: string, expenseId: string) {
     // 1. Validate Access (ADMIN or TREASURER)
     const { member } = await requirePermission(organizationId, "finance:approve");
 
-    const tenantPrisma = getTenantPrisma(organizationId);
-
-    // 2. Atomic SECURE UPDATE with Defensive Checks
-    const result = await tenantPrisma.expense.updateMany({
-        where: {
-            id: expenseId,
-            organizationId: organizationId, // Redundant safety
-            status: ExpenseStatus.PENDING,
-            isArchived: false
-        },
-        data: {
-            status: ExpenseStatus.REJECTED,
-            approvedById: member.id,
-            rejectedAt: new Date(),
-            processedAt: new Date(),
-        },
-    });
-
-    if (result.count === 0) {
-        throw new ConflictAppError("This expense was already processed.");
-    }
-
-    await recordAudit({
-        organizationId,
-        actorMemberId: member.id,
-        entityType: "Expense",
-        entityId: expenseId,
-        action: "reject",
-        after: { status: ExpenseStatus.REJECTED },
+    await prisma.$transaction(async (tx) => {
+        const now = new Date();
+        const result = await tx.expense.updateMany({
+            where: { id: expenseId, organizationId, status: ExpenseStatus.PENDING, isArchived: false },
+            data: { status: ExpenseStatus.REJECTED, approvedById: member.id, rejectedAt: now, processedAt: now },
+        });
+        if (result.count === 0) throw new ConflictAppError("This expense was already processed.");
+        await recordAudit({
+            organizationId,
+            actorMemberId: member.id,
+            entityType: "Expense",
+            entityId: expenseId,
+            action: "reject",
+            after: { status: ExpenseStatus.REJECTED },
+        }, tx);
     });
 
     return { success: true };
@@ -227,33 +204,37 @@ export async function updateExpense(
 ) {
     const { member } = await requirePermission(organizationId, "finance:update");
 
-    const tenantPrisma = getTenantPrisma(organizationId);
-
     if (data.eventId) {
-        const event = await tenantPrisma.event.findFirst({ where: { id: data.eventId, isArchived: false }, select: { id: true } });
+        const event = await prisma.event.findFirst({ where: { id: data.eventId, organizationId, isArchived: false }, select: { id: true } });
         if (!event) throw new ValidationAppError("Choose an active event in this organization.");
     }
+    if (data.amount !== undefined && new Prisma.Decimal(data.amount.toString()).lte(0)) {
+        throw new ValidationAppError("Amount must be greater than zero.");
+    }
 
-    const before = await tenantPrisma.expense.findUnique({ where: { id: expenseId } });
-    const expense = await tenantPrisma.expense.update({
-        where: { id: expenseId },
-        data: {
-            ...data,
-            amount: data.amount ? new Prisma.Decimal(data.amount.toString()) : undefined,
+    return prisma.$transaction(async (tx) => {
+        const before = await tx.expense.findFirst({ where: { id: expenseId, organizationId } });
+        if (!before) throw new ValidationAppError("Expense not found in this organization.");
+        if (before.status === ExpenseStatus.APPROVED) {
+            throw new ConflictAppError("Approved expenses are immutable. Request a correction or reversal instead.");
         }
+        const updated = await tx.expense.updateMany({
+            where: { id: expenseId, organizationId, status: ExpenseStatus.PENDING, isArchived: false },
+            data: { ...data, amount: data.amount !== undefined ? new Prisma.Decimal(data.amount.toString()) : undefined },
+        });
+        if (updated.count !== 1) throw new ConflictAppError("This expense was already processed or archived.");
+        const expense = await tx.expense.findFirstOrThrow({ where: { id: expenseId, organizationId } });
+        await recordAudit({
+            organizationId,
+            actorMemberId: member.id,
+            entityType: "Expense",
+            entityId: expenseId,
+            action: "update",
+            before: { amount: before.amount.toString(), status: before.status, paymentMode: before.paymentMode },
+            after: { amount: expense.amount.toString(), status: expense.status, paymentMode: expense.paymentMode },
+        }, tx);
+        return expense;
     });
-
-    await recordAudit({
-        organizationId,
-        actorMemberId: member.id,
-        entityType: "Expense",
-        entityId: expenseId,
-        action: "update",
-        before: before ? { amount: before.amount.toString(), status: before.status, paymentMode: before.paymentMode } : undefined,
-        after: { amount: expense.amount.toString(), status: expense.status, paymentMode: expense.paymentMode },
-    });
-
-    return expense;
 }
 
 /**
@@ -266,7 +247,7 @@ export async function getExpenseSummary(organizationId: string) {
     const tenantPrisma = getTenantPrisma(organizationId);
 
     // Multi-pass aggregation for categorical and status insights
-    const [statusAggregates, categoryBreakdown] = await Promise.all([
+    const [statusAggregates, approvedExpenseLedger] = await Promise.all([
         // 1. Group by status
         tenantPrisma.expense.groupBy({
             by: ["status"],
@@ -274,15 +255,7 @@ export async function getExpenseSummary(organizationId: string) {
             _sum: { amount: true },
             _count: { _all: true },
         }),
-        // 2. Breakdown APPROVED expenses by category
-        tenantPrisma.expense.groupBy({
-            by: ["category"],
-            where: {
-                status: ExpenseStatus.APPROVED,
-                isArchived: false,
-            },
-            _sum: { amount: true },
-        }),
+        getApprovedExpenseLedger(organizationId),
     ]);
 
     // Format results for frontend consumption
@@ -290,20 +263,21 @@ export async function getExpenseSummary(organizationId: string) {
         approvedTotal: new Prisma.Decimal(0),
         pendingTotal: new Prisma.Decimal(0),
         statusCounts: {} as Record<string, number>,
-        categoryBreakdown: categoryBreakdown.map(item => ({
-            category: item.category,
-            amount: item._sum.amount || new Prisma.Decimal(0),
-        }))
+        categoryBreakdown: [] as { category: ExpenseCategory; amount: Prisma.Decimal }[],
     };
 
     statusAggregates.forEach(item => {
         summary.statusCounts[item.status] = item._count._all;
-        if (item.status === ExpenseStatus.APPROVED) {
-            summary.approvedTotal = item._sum.amount || new Prisma.Decimal(0);
-        } else if (item.status === ExpenseStatus.PENDING) {
+        if (item.status === ExpenseStatus.PENDING) {
             summary.pendingTotal = item._sum.amount || new Prisma.Decimal(0);
         }
     });
+    const categoryTotals = new Map<ExpenseCategory, Prisma.Decimal>();
+    for (const expense of approvedExpenseLedger) {
+        summary.approvedTotal = summary.approvedTotal.add(expense.adjustedAmount);
+        categoryTotals.set(expense.category, (categoryTotals.get(expense.category) || new Prisma.Decimal(0)).add(expense.adjustedAmount));
+    }
+    summary.categoryBreakdown = Array.from(categoryTotals.entries()).map(([category, amount]) => ({ category, amount }));
 
     return summary;
 }
@@ -313,24 +287,17 @@ export async function getExpensePaymentModeSummary(organizationId: string) {
 
     const tenantPrisma = getTenantPrisma(organizationId);
 
-    const [aggregates, breakdown] = await Promise.all([
-        tenantPrisma.expense.aggregate({
-            where: { status: ExpenseStatus.APPROVED, isArchived: false },
-            _sum: { amount: true },
-        }),
-        tenantPrisma.expense.groupBy({
-            by: ["paymentMode"],
-            where: { status: ExpenseStatus.APPROVED, isArchived: false },
-            _sum: { amount: true },
-        }),
-    ]);
-
-    const raw = Object.fromEntries(
-        breakdown.map((b) => [b.paymentMode, Number(b._sum.amount || 0)])
-    );
+    const approvedExpenseLedger = await getApprovedExpenseLedger(organizationId);
+    const raw: Record<string, number> = {};
+    let total = 0;
+    for (const expense of approvedExpenseLedger) {
+        const adjusted = expense.adjustedAmount.toNumber();
+        total += adjusted;
+        raw[expense.paymentMode] = (raw[expense.paymentMode] || 0) + adjusted;
+    }
 
     return {
-        total: Number(aggregates._sum.amount || 0),
+        total,
         breakdown: {
             CASH: raw[PaymentMode.CASH] || 0,
             UPI: raw[PaymentMode.UPI] || 0,
@@ -345,23 +312,27 @@ export async function getExpensePaymentModeSummary(organizationId: string) {
 export async function archiveExpense(organizationId: string, expenseId: string) {
     const { member } = await requirePermission(organizationId, "finance:update");
 
-    const tenantPrisma = getTenantPrisma(organizationId);
-
-    const expense = await tenantPrisma.expense.update({
-        where: { id: expenseId },
-        data: { isArchived: true, archivedAt: new Date(), archivedById: member.id }
+    return prisma.$transaction(async (tx) => {
+        const expense = await tx.expense.findFirst({ where: { id: expenseId, organizationId } });
+        if (!expense) throw new ValidationAppError("Expense not found in this organization.");
+        if (expense.status === ExpenseStatus.APPROVED) {
+            throw new ConflictAppError("Approved expenses are immutable and cannot be archived.");
+        }
+        const archived = await tx.expense.updateMany({
+            where: { id: expenseId, organizationId, status: { not: ExpenseStatus.APPROVED }, isArchived: false },
+            data: { isArchived: true, archivedAt: new Date(), archivedById: member.id },
+        });
+        if (archived.count !== 1) throw new ConflictAppError("This expense was already changed. Refresh and try again.");
+        await recordAudit({
+            organizationId,
+            actorMemberId: member.id,
+            entityType: "Expense",
+            entityId: expenseId,
+            action: "archive",
+            after: { isArchived: true },
+        }, tx);
+        return tx.expense.findFirstOrThrow({ where: { id: expenseId, organizationId } });
     });
-
-    await recordAudit({
-        organizationId,
-        actorMemberId: member.id,
-        entityType: "Expense",
-        entityId: expenseId,
-        action: "archive",
-        after: { isArchived: true },
-    });
-
-    return expense;
 }
 
 function isExpenseStatus(value: string): value is ExpenseStatus {
@@ -430,6 +401,7 @@ export async function getExpensesForExport(organizationId: string, query: Partia
         include: {
             addedBy: { select: { user: { select: { name: true } } } },
             event: { select: { title: true } },
+            corrections: { where: { status: "APPROVED" }, select: { amountDelta: true, status: true } },
         },
         orderBy: { requestedAt: "desc" },
     });
@@ -437,7 +409,7 @@ export async function getExpensesForExport(organizationId: string, query: Partia
     const rows: ExpenseExportRow[] = expenses.map((e) => ({
         id: e.id,
         title: e.title,
-        amount: Number(e.amount),
+        amount: Number(adjustedExpenseAmount(e)),
         category: e.category.replace("_", " "),
         paymentMode: e.paymentMode.replace("_", " "),
         status: e.status,

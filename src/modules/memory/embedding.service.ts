@@ -27,7 +27,9 @@ async function embed(texts: string[], taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVA
         const response = await ai.models.embedContent({
             model: MEMORY_EMBEDDING_MODEL,
             contents: batch,
-            config: { taskType, outputDimensionality: MEMORY_EMBEDDING_DIMENSIONS, autoTruncate: false },
+            // autoTruncate is Enterprise-only. The ingestion parser/chunker keeps
+            // inputs bounded; Developer API validation must reject oversize input.
+            config: { taskType, outputDimensionality: MEMORY_EMBEDDING_DIMENSIONS },
         });
         const embeddings = response.embeddings?.map((embedding) => embedding.values || []) || [];
         if (embeddings.length !== batch.length || embeddings.some((value) => value.length !== MEMORY_EMBEDDING_DIMENSIONS)) {

@@ -1,13 +1,16 @@
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 
-const awsConfigured =
-    !!process.env.AWS_ACCESS_KEY_ID &&
-    !!process.env.AWS_SECRET_ACCESS_KEY &&
-    !!process.env.SES_FROM_EMAIL;
+let ses: SESv2Client | null = null;
 
-const ses: SESv2Client | null = awsConfigured
-    ? new SESv2Client({ region: process.env.AWS_REGION || "us-east-1" })
-    : null;
+function getSesClient(): SESv2Client | null {
+    const awsConfigured =
+        !!process.env.AWS_ACCESS_KEY_ID &&
+        !!process.env.AWS_SECRET_ACCESS_KEY &&
+        !!process.env.SES_FROM_EMAIL;
+    if (!awsConfigured) return null;
+    ses ??= new SESv2Client({ region: process.env.AWS_REGION || "us-east-1" });
+    return ses;
+}
 
 function buildFromAddress(): string {
     const fromName = process.env.SES_FROM_NAME || "UTSAV";
@@ -19,7 +22,8 @@ async function sendEmail(
     subject: string,
     html: string
 ): Promise<{ data?: unknown; error?: unknown }> {
-    if (!ses) {
+    const client = getSesClient();
+    if (!client) {
         console.warn(
             "Email service not configured (AWS SES env vars missing). Skipping email."
         );
@@ -37,7 +41,7 @@ async function sendEmail(
                 },
             },
         });
-        const data = await ses.send(command);
+        const data = await client.send(command);
         return { data };
     } catch (err: any) {
         console.error("Failed to send email:", err);
